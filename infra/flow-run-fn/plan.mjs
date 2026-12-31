@@ -220,6 +220,10 @@ function nodeBlockers(ix, node) {
   if (chunk?.platform) out.push('a mobile screen — Playwright cannot drive Appium locators');
   if (node.template) out.push('the selector has a parameter the map does not fill');
   if (node.control === 'file') out.push('a file upload — the runner has nothing to upload');
+  // A gesture no runner can make: a polygon drawn on a map, a signature pad.
+  // The map says so in the node's own words, because "unsupported control"
+  // tells you nothing about what the form is actually waiting for.
+  if (node.manual) out.push(node.manual);
   if (!selectorFor(node) && node.kind !== 'page') out.push('no selector is authored for it');
   return out.map((why) => ({ node: node.id, name: node.name, why }));
 }
@@ -391,6 +395,10 @@ function stepFor(ix, node, why, run, overrides) {
     base.await = { method: node.api.await.method, path: node.api.await.path, timeoutMs: node.api.await.timeoutMs };
   }
   if (node.settleMs ?? node.api?.settleMs) base.settleMs = node.api?.settleMs ?? node.settleMs;
+  // How long this control may take to become usable, for the ones the map
+  // knows are slow. Until now only `api.await` and the follows carried a
+  // timeout, so a number written on the node itself did nothing at all.
+  if (node.timeoutMs) base.timeoutMs = node.timeoutMs;
   // Flow variables this step produces. Two shapes: a JSON Pointer into the
   // response the step awaited, or `href:<regex>` read off the element itself,
   // for the steps that navigate rather than write.
@@ -476,7 +484,7 @@ function stepFor(ix, node, why, run, overrides) {
  * nav. When the target is itself an action, its siblings are other buttons on
  * the same form and pressing them would be someone else's test.
  */
-function stepsWithin(ix, chunkId, targetId, run, overrides, isTarget = true) {
+function stepsWithin(ix, chunkId, targetId, run, overrides, isTarget = true, cameFrom = null) {
   const chunk = ix.chunks.get(chunkId);
   const target = ix.nodes.get(targetId);
   const steps = [];
@@ -491,7 +499,22 @@ function stepsWithin(ix, chunkId, targetId, run, overrides, isTarget = true) {
     });
     return { steps, blockers };
   }
-  if (target.kind !== 'page') steps.push(stepFor(ix, page, `the ${chunk.name} screen`, run, overrides));
+  // Most chunks are entered by going straight to their URL. A few are entered
+  // by a link the previous chunk just rendered, and for those the URL is not
+  // knowable in advance — /shipments/{jobId} is only an id once something has
+  // captured one. `reachedBy` says which node does it, and clicking that link
+  // is both closer to what a person does and immune to a capture that missed.
+  if (target.kind !== 'page') {
+    const via = page.reachedBy;
+    const viaNode = via && via.from === cameFrom ? ix.nodes.get(via.node) : null;
+    if (viaNode) {
+      blockers.push(...nodeBlockers(ix, viaNode));
+      const from = ix.chunks.get(via.from)?.name ?? via.from;
+      steps.push(stepFor(ix, viaNode, `the ${chunk.name} screen \u2014 by the link ${from} just rendered`, run, overrides));
+    } else {
+      steps.push(stepFor(ix, page, `the ${chunk.name} screen`, run, overrides));
+    }
+  }
 
   const chain = containerChain(ix, targetId);
   const inChain = new Set(chain);
@@ -540,7 +563,11 @@ function stepsWithin(ix, chunkId, targetId, run, overrides, isTarget = true) {
       // An action right after an optional field we skipped is that field's
       // follow-through — picking an autocomplete result nobody typed into.
       if (skippedOptional && node.parent === ix.nodes.get(skippedOptional)?.parent) continue;
-      if (node.destructive || node.template || node.scopedToRow || node.repeatable) continue;
+      // `incidental` is a write that changes the record but is on the way to
+      // nothing. Without it, any assert target drags in every write above it
+      // on the page under "the write that produces this state" — which is how
+      // a plan that wanted an accessorial also edited the review date.
+      if (node.destructive || node.template || node.scopedToRow || node.repeatable || node.incidental) continue;
       if (DISMISS.test(node.name ?? '')) continue;
 
       // A wizard's Next is not optional furniture: the following section is
@@ -611,6 +638,7 @@ export function buildPlan(ix, targetId, { run = '0000', values = {} } = {}) {
   }
 
   const chain = [...chunkDeps(ix, chunkId), { chunk: chunkId, provides: [] }];
+  let cameFrom = null;
   for (const { chunk: id, provides } of chain) {
     const isTargetChunk = id === chunkId;
     let stop = isTargetChunk ? targetId : ix.chunks.get(id)?.exit;
@@ -627,7 +655,8 @@ export function buildPlan(ix, targetId, { run = '0000', values = {} } = {}) {
       blockers.push({ node: id, name: ix.chunks.get(id)?.name ?? id, why: 'the chunk declares no exit node to run to' });
       continue;
     }
-    const got = stepsWithin(ix, id, stop, run, values, isTargetChunk);
+    const got = stepsWithin(ix, id, stop, run, values, isTargetChunk, cameFrom);
+    cameFrom = id;
     steps.push(...got.steps);
     blockers.push(...got.blockers);
   }
@@ -646,7 +675,10 @@ export function buildPlan(ix, targetId, { run = '0000', values = {} } = {}) {
   }
 
   for (const step of compact) {
-    if (step.verb === 'unsupported') {
+    // A node that already said in its own words why no runner can touch it has
+    // been reported once; "control X is not a gesture the runner knows" adds
+    // only noise next to "a polygon drawn by hand on a Google Map".
+    if (step.verb === 'unsupported' && !ix.nodes.get(step.node)?.manual) {
       blockers.push({ node: step.node, name: step.name, why: `${step.detail} is not a gesture the runner knows` });
     }
   }

@@ -36,6 +36,7 @@ from pathlib import Path
 
 import yaml
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
@@ -55,6 +56,11 @@ PLACEHOLDER = re.compile(r"^[a-z][a-z0-9_]*_pass$")
 # present, correct and simply not ready, which reads as a stale selector and
 # sends you looking for a bug in the map.
 DEFAULT_TIMEOUT_MS = 30000
+# Set from the CLI in main(). Highlighting is for a human watching a headed
+# run; verbose logging is for reading the tail afterwards and knowing WHAT a
+# passing step touched, not merely that it passed.
+HIGHLIGHT = False
+VERBOSE = False
 
 
 # ───────────────────────────────────────────────────────── flow variables ──
@@ -292,7 +298,55 @@ def locator(page, step: dict):
     return page.locator(selector).first
 
 
-def ready(target, timeout: int = DEFAULT_TIMEOUT_MS, label: str = ""):
+def highlight(target, label: str = "") -> None:
+    """
+    Outline the element this step is about to touch, in the browser itself.
+
+    "clicked Next" does not say WHICH Next: this form has one shared Next across
+    four wizard steps, and three comboboxes whose menus overlap each other. A box
+    drawn on the real element answers that in a way no selector string can.
+
+    Best effort, always: a highlight that throws must never fail a step that was
+    otherwise fine.
+    """
+    if not HIGHLIGHT:
+        return
+    try:
+        target.evaluate(
+            """(el, label) => {
+                const r = el.getBoundingClientRect();
+                const box = document.createElement('div');
+                Object.assign(box.style, {
+                  position: 'fixed', left: r.left + 'px', top: r.top + 'px',
+                  width: r.width + 'px', height: r.height + 'px',
+                  border: '3px solid #ff00a0', borderRadius: '3px',
+                  boxShadow: '0 0 0 3px rgba(255,0,160,.25)',
+                  zIndex: 2147483647, pointerEvents: 'none',
+                  transition: 'opacity .25s ease-out',
+                });
+                if (label) {
+                  const tag = document.createElement('div');
+                  tag.textContent = label;
+                  Object.assign(tag.style, {
+                    position: 'absolute', left: '0', top: '-20px',
+                    font: '12px/16px ui-monospace,monospace',
+                    background: '#ff00a0', color: '#fff',
+                    padding: '1px 6px', borderRadius: '3px', whiteSpace: 'nowrap',
+                  });
+                  box.appendChild(tag);
+                }
+                document.body.appendChild(box);
+                setTimeout(() => { box.style.opacity = '0'; }, 400);
+                setTimeout(() => box.remove(), 700);
+            }""",
+            label,
+        )
+    except (PlaywrightError, PlaywrightTimeout):
+        pass
+
+
+def ready(target, timeout: int = DEFAULT_TIMEOUT_MS, label: str = "",
+          enabled: bool = False):
     """
     Wait for an element to be genuinely interactable.
 
@@ -301,6 +355,11 @@ def ready(target, timeout: int = DEFAULT_TIMEOUT_MS, label: str = ""):
     control far below the fold can sit at zero size until something forces a
     layout pass — at which point `wait_for(visible)` has already spent its whole
     budget on an element that was present and correct the entire time.
+
+    `enabled` adds the check that visibility does not cover: a control can be
+    laid out, on screen and still refuse every event. Callers that are about to
+    click pass it; an assertion that something is merely *shown* must not, or a
+    greyed-out field stops being assertable.
     """
     try:
         target.wait_for(state="attached", timeout=timeout)
@@ -315,6 +374,26 @@ def ready(target, timeout: int = DEFAULT_TIMEOUT_MS, label: str = ""):
         # suggestion list — and a message naming only the step sends you to the
         # wrong selector.
         raise StepFailed(f"never became visible{f': {label}' if label else ''}") from None
+    if enabled:
+        # Visible is not clickable, and this form leans on the difference: the
+        # booking wizard disables Next for the whole of its distance lookup
+        # (Booking.js sets nextDisabled before getDistanceV2 and clears it in a
+        # finally), so the button sits there laid out and perfectly visible
+        # while refusing events. Playwright's click waits for enabled too, but
+        # it reports only "Timeout 30000ms exceeded" beside a locator that
+        # matched one visible element — which reads as a stale selector and
+        # sends you hunting through the map for a bug that is not there.
+        # Waiting here costs nothing and lets the failure name what it waited
+        # for.
+        try:
+            expect(target).to_be_enabled(timeout=timeout)
+        except AssertionError:
+            raise StepFailed(
+                f"stayed disabled for {timeout}ms"
+                f"{f': {label}' if label else ''} — the screen is still busy "
+                "with whatever it does before this control becomes usable"
+            ) from None
+    highlight(target, label)
     return target
 
 
@@ -432,24 +511,63 @@ def perform(page, step: dict, config: dict, variables: dict) -> str:
         if value and fillable:
             target.fill("")
             target.fill(value)
-            # fill() sets the whole value at once. Both typeaheads on this form
-            # hang off a debounce — location-autosuggest.js wraps its request in
-            # debounce(..., 500) — and open their menu in response to typing, so
-            # a one-shot fill can leave the list closed and the follow below
-            # with nothing to click. A space and a backspace leave the value
-            # byte-identical while giving the component the keystrokes it is
-            # waiting for. The suite does exactly this after every
-            # _focus_and_fill, for the same reason.
-            try:
-                target.type(" ")
-                target.press("Backspace")
-            except PlaywrightError:
-                pass
+
+            def nudge():
+                # fill() sets the whole value at once. Both typeaheads on this
+                # form hang off a debounce — location-autosuggest.js wraps its
+                # request in debounce(..., 500) — and open their menu in
+                # response to typing, so a one-shot fill can leave the list
+                # closed and the follow below with nothing to click. A space and
+                # a backspace leave the value byte-identical while giving the
+                # component the keystrokes it is waiting for. The suite does
+                # exactly this after every _focus_and_fill, for the same reason.
+                try:
+                    target.type(" ")
+                    target.press("Backspace")
+                except PlaywrightError:
+                    pass
+
+            # The map already records which request this typeahead fires
+            # (api.await, lifted onto the step by plan.mjs). Waiting for THAT
+            # response, rather than a fixed settle, is the difference between a
+            # step that works and one that works when the server happens to be
+            # quick: /api/1/shippers can take several seconds, and the customer
+            # search is the step that most often loses that race. The wait wraps
+            # the trailing keystrokes so the response it catches belongs to the
+            # final value, not to an intermediate one.
+            waiter = await_response(page, step)
+            if waiter is None:
+                nudge()
+            else:
+                spec = step["await"]
+                try:
+                    with waiter as got:
+                        nudge()
+                    if VERBOSE:
+                        log(f"       awaited {spec['method']} {spec['path']} -> {got.value.status}")
+                except PlaywrightTimeout:
+                    # Not fatal on its own: the list may already be populated
+                    # from an earlier keystroke. Say so, then let the follow
+                    # below decide whether there is anything to click.
+                    log(f"       {step['name']}: {spec['method']} {spec['path']} did not arrive in "
+                        f"{spec.get('timeoutMs') or 30000}ms — falling back to the settle")
         # A typeahead fires per keystroke; the list is not the list until it settles.
         page.wait_for_timeout(step.get("settleMs") or 1200)
         for follow in step.get("follow") or []:
             action = follow.get("action") or ""
             nxt = page.locator(follow["selector"]).first
+            if action == "dismiss":
+                # Type, take nothing. Some typeaheads are search boxes over a
+                # list the plan must NOT pick from — picking a saved location
+                # replaces the whole location object, address and coords
+                # included, undoing the step before it. But an open menu is
+                # absolutely positioned over the field below, so it has to be
+                # closed rather than merely ignored.
+                try:
+                    target.press("Escape")
+                except PlaywrightError:
+                    pass
+                continue
             if action == "type":
                 ready(nxt, label=f"{step['name']} input")
                 nxt.fill(value or "")
@@ -486,11 +604,15 @@ def perform(page, step: dict, config: dict, variables: dict) -> str:
         return f"picked an option for {step['name']}"
 
     if verb in ("click", "clickMenuItem", "clickTab"):
-        ready(target)
+        # The map's own budget where it declares one. A control gated on a slow
+        # call needs longer than the default, and the number belongs next to the
+        # node that knows it is slow rather than in a global here.
+        timeout = step.get("timeoutMs") or DEFAULT_TIMEOUT_MS
+        ready(target, timeout=timeout, label=step["name"], enabled=True)
         waiter = await_response(page, step)
         if waiter is not None:
             with waiter as got:
-                target.click()
+                target.click(timeout=timeout)
             response = got.value
             settle = step.get("settleMs")
             if settle:
@@ -499,7 +621,7 @@ def perform(page, step: dict, config: dict, variables: dict) -> str:
             detail = f"clicked {step['name']} — {step['await']['method']} {step['await']['path']} {response.status}"
             return detail + (f"  captured {', '.join(taken)}" if taken else "")
         taken = capture_from(step, None, target, variables)
-        target.click()
+        target.click(timeout=timeout)
         return f"clicked {step['name']}" + (f"  captured {', '.join(taken)}" if taken else "")
 
     if verb == "assert":
@@ -563,6 +685,11 @@ def main() -> int:
     parser.add_argument("--results", default="reports/allure-results")
     parser.add_argument("--screenshots", default="reports/screenshots")
     parser.add_argument("--headless", default="true")
+    parser.add_argument("--highlight", default="auto",
+                        help="outline each element as it is acted on: true, false, "
+                             "or auto (on whenever the run is headed)")
+    parser.add_argument("--verbose", action="store_true",
+                        help="log the selector, match count and box of every passing step")
     parser.add_argument("--live-bucket", default="", help="bucket to stream frames to")
     parser.add_argument("--live-key", default="", help="object the newest frame overwrites")
     args = parser.parse_args()
@@ -584,7 +711,11 @@ def main() -> int:
     status, message = "passed", ""
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=args.headless != "false")
+        headed = args.headless == "false"
+        global HIGHLIGHT, VERBOSE
+        HIGHLIGHT = headed if args.highlight == "auto" else args.highlight == "true"
+        VERBOSE = bool(args.verbose)
+        browser = pw.chromium.launch(headless=not headed)
         context = browser.new_context(viewport={"width": 1600, "height": 1000})
         context.set_default_timeout(DEFAULT_TIMEOUT_MS)
         page = context.new_page()
@@ -608,6 +739,21 @@ def main() -> int:
             try:
                 detail = perform(page, step, config, variables)
                 log(f"{label}  ✓  {detail}")
+                if VERBOSE and step.get("selector"):
+                    # On a failure the selector is printed; on a pass it was not,
+                    # which is backwards for a run you are watching. A step that
+                    # silently matched three elements and acted on the first is
+                    # exactly the kind of pass that becomes next week's failure.
+                    log(f"       sel {step['selector']}")
+                    try:
+                        loc = page.locator(step["selector"])
+                        count = loc.count()
+                        box = loc.first.bounding_box() if count else None
+                        log(f"       matches {count}" + (
+                            f" · box {int(box['x'])},{int(box['y'])} {int(box['width'])}x{int(box['height'])}"
+                            if box else " · not laid out"))
+                    except (PlaywrightError, PlaywrightTimeout) as probe_err:
+                        log(f"       matches ? ({type(probe_err).__name__})")
                 allure_steps.append({
                     "name": f"{step['verb']} {step['name']}",
                     "status": "passed", "stage": "finished",

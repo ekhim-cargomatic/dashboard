@@ -320,9 +320,10 @@
      "parent": "order.create.sec.details",
      "name": "Mode",
      "control": "select",
-     "required": true,
+     "required": false,
      "selector": "#mode-selector",
-     "source": "OrderBookingPage.MODE_SELECT"
+     "source": "OrderBookingPage.MODE_SELECT",
+     "derived": "handleOrderTypeChange (CreateOrderModal.js:515) rewrites mode and movement_type whenever the order type changes: Export forces mode=DRAYAGE and movement_type=PICKUP, Import forces DRAYAGE and DELIVERY, Domestic forces INTERMODAL. Selecting this after the order type drives the form into a combination the UI itself never produces."
     },
     {
      "id": "order.create.serviceType",
@@ -340,9 +341,10 @@
      "parent": "order.create.sec.details",
      "name": "Movement type",
      "control": "select",
-     "required": true,
+     "required": false,
      "selector": "#order-movement-type-selector",
-     "source": "OrderBookingPage.MOVEMENT_TYPE_SELECT"
+     "source": "OrderBookingPage.MOVEMENT_TYPE_SELECT",
+     "derived": "handleOrderTypeChange (CreateOrderModal.js:515) rewrites mode and movement_type whenever the order type changes: Export forces mode=DRAYAGE and movement_type=PICKUP, Import forces DRAYAGE and DELIVERY, Domestic forces INTERMODAL. Selecting this after the order type drives the form into a combination the UI itself never produces."
     },
     {
      "id": "order.create.receivedDate",
@@ -388,7 +390,23 @@
      "name": "Master BOL / Booking number",
      "control": "text",
      "selector": "#order-master-ref",
-     "source": "OrderBookingPage.MASTER_BOL_INPUT"
+     "source": "OrderBookingPage.MASTER_BOL_INPUT",
+     "required": true,
+     "requiredWhen": "always, unless the SSR feature flag is on. The error differs by order type: Export gives ENTER_BOOKING_NUMBER, every other type ENTER_MASTER_REFERENCE_NUMBER.",
+     "requiredSource": "CreateOrderModal.js:1072-1200 validate()"
+    },
+    {
+     "id": "order.create.refs.required",
+     "kind": "field",
+     "parent": "order.create.sec.refs",
+     "name": "Required reference number",
+     "control": "text",
+     "required": true,
+     "selector": "section:has(h4:has-text('Reference Numbers')) input[type='text']:visible",
+     "source": "CreateOrderModal.js:1828 renderRequiredReferenceNumbers — placeholder={t(refNo.reference_number.toUpperCase())}",
+     "requiredWhen": "the shipper has reference numbers marked required-at-booking AND the SSR feature flag is on. getShipperReferenceNumberRequirements seeds one entry per configured type, each needing a value; validate() fails with MISSING_REQUIRED_REFERENCE_NUMBER if any is blank.",
+     "requiredSource": "CreateOrderModal.js:1114",
+     "note": "These rows are NOT the ones order.create.refs.add creates — they are rendered from the shipper's own configuration and cannot be added or removed. How many there are depends entirely on the fixture shipper, and the runner fills only the first match, so a shipper configured with two or more required types will still fail here. Picking a fixture shipper with none configured avoids the whole section."
     },
     {
      "id": "order.create.sec.refs",
@@ -415,7 +433,9 @@
      "name": "Reference type",
      "control": "select",
      "selector": "div.reference-number-fields select[data-testid=\"dropdown\"]",
-     "source": "OrderBookingPage.REF_NUMBER_TYPE_SELECT"
+     "source": "OrderBookingPage.REF_NUMBER_TYPE_SELECT",
+     "requiredWhen": "required for every entry in the shipper's requiredReferenceNumbers, each of which needs BOTH a name and a value, or validate() fails with MISSING_REQUIRED_REFERENCE_NUMBER. The list is fetched per shipper by getShipperReferenceNumberRequirements, inside handleOrderTypeChange's setState callback, so it arrives after the order type settles — a plan that picks the type and moves straight on can race it.",
+     "requiredSource": "CreateOrderModal.js:1072-1200 validate()"
     },
     {
      "id": "order.create.refs.value",
@@ -424,7 +444,9 @@
      "name": "Reference value",
      "control": "text",
      "selector": "div.reference-number-fields input[type=\"text\"]",
-     "source": "OrderBookingPage.REF_NUMBER_VALUE_INPUT"
+     "source": "OrderBookingPage.REF_NUMBER_VALUE_INPUT",
+     "requiredWhen": "required for every entry in the shipper's requiredReferenceNumbers, each of which needs BOTH a name and a value, or validate() fails with MISSING_REQUIRED_REFERENCE_NUMBER. The list is fetched per shipper by getShipperReferenceNumberRequirements, inside handleOrderTypeChange's setState callback, so it arrives after the order type settles — a plan that picks the type and moves straight on can race it.",
+     "requiredSource": "CreateOrderModal.js:1072-1200 validate()"
     },
     {
      "id": "order.create.sec.voyage",
@@ -447,10 +469,14 @@
      "id": "order.create.steamship",
      "kind": "field",
      "parent": "order.create.sec.voyage",
-     "name": "Steamship line",
+     "name": "Steamship line (ocean carrier SCAC)",
      "control": "select",
      "selector": "[data-testid=\"steamship-field\"] select",
-     "source": "OrderBookingPage.STEAMSHIP_SELECT"
+     "source": "OrderBookingPage.STEAMSHIP_SELECT",
+     "required": true,
+     "requiredWhen": "order_type !== DOMESTIC. Leaving it on 'select' fails with SELECT_OCEAN_CARRIER_SCAC.",
+     "requiredSource": "CreateOrderModal.js:1072-1200 validate()",
+     "note": "This control is the order's ocean_carrier_scac. CreateOrderModal.js:2093 renders its label as STEAMSHIP* — the app already stars it. Picking 'Custom' opens a second input (placeholder CUSTOM_OCEAN_CARRIER_SCAS) which must then be exactly four characters."
     },
     {
      "id": "order.create.railroad",
@@ -473,7 +499,9 @@
       }
      ],
      "fromList": true,
-     "note": "railroads is a free-form [String] in order.js \u2014 no schema enum to draw labels from, so the first option the environment offers is taken."
+     "note": "railroads is a free-form [String] in order.js — no schema enum to draw labels from, so the first option the environment offers is taken.",
+     "requiredWhen": "order_type === DOMESTIC && mode === INTERMODAL. Empty railroads then fails with SELECT_RAILROAD.",
+     "requiredSource": "CreateOrderModal.js:1072-1200 validate()"
     },
     {
      "id": "order.create.eta",
@@ -657,17 +685,33 @@
        "confidence": "client"
       }
      },
-     "note": "Pre-filled by the bulk Add above. Only exists after it, so it is never the thing to type into."
+     "note": "Pre-filled by the bulk Add above, so it is never the thing to type into. It must also be UNIQUE across rows — validateEquipments() fails the whole form on a duplicate equipment_id without attaching the error to any row."
     },
     {
      "id": "order.create.equipment.type",
      "kind": "field",
      "parent": "order.create.sec.equipment",
-     "name": "Equipment type",
+     "name": "Equipment type (container / trailer / chassis)",
      "control": "select",
      "required": true,
      "selector": "[data-testid=\"equipment-type-dropdown\"]",
-     "source": "OrderBookingPage.TYPE_SELECT"
+     "source": "OrderBookingPage.TYPE_SELECT",
+     "requiredWhen": "always — an empty _equipmentType fails validateEquipments() for every row.",
+     "requiredSource": "CreateOrderModal.js:773 validateEquipments()",
+     "note": "This is _equipmentType, the FIRST of two type dropdowns on the row. The second, equipment-type-2-dropdown, is a different field (_type) and is separately required for containers."
+    },
+    {
+     "id": "order.create.equipment.type2",
+     "kind": "field",
+     "parent": "order.create.sec.equipment",
+     "name": "Container type",
+     "control": "select",
+     "required": true,
+     "selector": "[data-testid=\"equipment-type-2-dropdown\"]",
+     "source": "orders/equipments/OrderEquipments.js:186 onChange(equipment, '_type', ...)",
+     "requiredWhen": "_equipmentType === 'container'. The control is disabled for 'trailer' and 'chassis' (OrderEquipments.js:163), so it is only fillable — and only required — for containers.",
+     "requiredSource": "CreateOrderModal.js:773 validateEquipments()",
+     "note": "The row has TWO type dropdowns side by side. Filling only equipment-type-dropdown leaves _type empty, and Create Order answers 'Please fill required details for equipments' without ever saying which field it means."
     },
     {
      "id": "order.create.equipment.size",
@@ -677,16 +721,20 @@
      "control": "select",
      "required": true,
      "selector": "[data-testid=\"equipment-size-dropdown\"]",
-     "source": "OrderBookingPage.SIZE_SELECT"
+     "source": "OrderBookingPage.SIZE_SELECT",
+     "requiredWhen": "_equipmentType is 'container' or 'trailer'. Not required for chassis.",
+     "requiredSource": "CreateOrderModal.js:773 validateEquipments()"
     },
     {
      "id": "order.create.equipment.chassis",
      "kind": "field",
      "parent": "order.create.sec.equipment",
-     "name": "Chassis ownership",
+     "name": "Chassis ownership type",
      "control": "select",
      "selector": "select[data-testid=\"dropdown\"]",
-     "source": "OrderBookingPage.CHASSIS_OWNERSHIP_SELECT"
+     "source": "OrderBookingPage.CHASSIS_OWNERSHIP_SELECT",
+     "requiredWhen": "_equipmentType === 'chassis' && is_private. If chassis_owner_type is then 'customer', chassis_owner is required too.",
+     "requiredSource": "CreateOrderModal.js:773 validateEquipments()"
     },
     {
      "id": "order.create.equipment.apply",
@@ -744,7 +792,7 @@
        "confidence": "client"
       },
       "capture": {
-       "orderId": "/id"
+       "orderId": "/order/id"
       },
       "verify": {
        "method": "GET",
@@ -755,22 +803,22 @@
        ],
        "assert": [
         {
-         "pointer": "/id",
+         "pointer": "/order/id",
          "present": true
         },
         {
-         "pointer": "/shipper",
+         "pointer": "/order/shipper",
          "present": true
         },
         {
-         "pointer": "/equipments",
+         "pointer": "/order/equipments",
          "minLength": 1
         }
        ],
        "confidence": "client"
       },
       "settleMs": 30000,
-      "note": "Order creation on staging routinely takes 20-45s and the page shows a skeleton the whole time. Do not read the details page until verify returns."
+      "note": "POST /api/orders answers res.send(201, { order }) (monolith app/routes/api/orders.js:69) and GET /api/orders/:orderId answers res.send({ order }) (line 278), so every pointer needs the /order prefix. Within it, use `id`, not `_id`: the admin client itself reads res.entity.order.id (OrderWebAPIUtils.js:617,625). The schema sets toJSON: { virtuals: true } (app/models/schema/order.js:201), which is what puts the id virtual there; a /order/_id pointer was tried first and captured nothing, so whatever reaches the response is not carrying _id. A missed capture is silent — it surfaces later as a literal {orderId} in the next URL and a Mongo \"must be a string of 12 bytes or 24 hex characters\" toast. CreateOrderModal.js:318 navigates ITSELF after a successful create: setTimeout(() => { window.location.href = `/orders/${order._id}/delivery-order` }, 2000). So the next goto is redundant, and worse, it races: the runner navigates immediately, then ~2s later the app reloads the page underneath it and the following step searches a page that is mid-navigation. settleMs waits that redirect out, after which the goto is a harmless same-URL reload. Note the app reads order._id here while OrderWebAPIUtils.js:625 reads order.id — both are serialised (toJSON virtuals), so either works as a capture pointer."
      }
     },
     {
@@ -6536,13 +6584,14 @@
      "api": {
       "await": {
        "method": "GET",
-       "path": "/api/1/shippers",
+       "path": "admin/api/v2/users",
        "status": [
         200
        ],
        "debounced": true,
-       "confidence": "route-table"
-      }
+       "confidence": "client"
+      },
+      "note": "The Customer box is customer-search-alt.js, which goes through CustomersActionCreators.searchCustomers → CustomersAPIUtils.searchCustomers (utils/CustomersAPIUtils.js:1020). For an admin session that is GET admin/api/v2/users; a carrier session calls api/v2/users/associated instead. It is NOT /api/1/shippers — awaiting that spent the full 30s on every run and then fell through to the blind settle."
      },
      "note": "Scoped to the left column. Unscoped, the placeholder also matches the nav bar's CustomerSearch (#customer-search-admin, nav.js), which navigates away to the shipper profile."
     },
@@ -6885,16 +6934,15 @@
      "selector": "[id=\"1-name\"]",
      "source": "booking/v2/Location.js SearchBox id={sequence}-name",
      "sample": "Long Beach",
-     "sampleSource": "BookingPage.fill_stop \u2014 the stops the suite books with",
+     "sampleSource": "BookingPage.fill_stop — the stops the suite books with",
      "then": [
       {
-       "action": "pickSuggestionIfPresent",
+       "action": "dismiss",
        "selector": "div.mb-6.grid:has(input[placeholder=\"Start typing to search for a location...\"]) >> nth=0 >> div.absolute.left-0.bg-white.shadow-lg a.list-group-item",
-       "source": "v2/dropdowns/Menu.js renderMenu + createRenderItem a.list-group-item",
-       "timeoutMs": 4000
+       "source": "v2/dropdowns/Menu.js renderMenu + createRenderItem a.list-group-item"
       }
      ],
-     "note": "Location Name is an autocomplete over the shipper's saved locations, not a plain text box. Its menu is absolutely positioned over the Address field below, so leaving it open made the next click time out on a visible, single-match element. IfPresent because a name that matches no saved location is still a valid name."
+     "note": "Type the name, pick nothing. Location Name searches the shipper's SAVED locations, and handleLocationNameSelect (Booking.js:1003) replaces stop.location[0] wholesale with the chosen record — name, address, coords, market and all — undoing the address picked in the step below. It also sets name to '' when the record has none (name: name || '', line 1012), which blanks a required field while the box still looks filled. A free-typed name is valid: it reaches state through handleLocationFieldChange on every keystroke. Location.js:56 filters saved locations by name.includes(term) and SearchBox only runs that filter once the typed text passes 2 characters, so for one beat the menu still lists everything — which is how a pick that should have matched nothing landed on 'Cargomatic HQ'."
     },
     {
      "id": "sh.stop1.address",
@@ -6950,16 +6998,15 @@
      "selector": "[id=\"2-name\"]",
      "source": "booking/v2/Location.js SearchBox id={sequence}-name",
      "sample": "Washington",
-     "sampleSource": "BookingPage.fill_stop \u2014 the stops the suite books with",
+     "sampleSource": "BookingPage.fill_stop — the stops the suite books with",
      "then": [
       {
-       "action": "pickSuggestionIfPresent",
+       "action": "dismiss",
        "selector": "div.mb-6.grid:has(input[placeholder=\"Start typing to search for a location...\"]) >> nth=1 >> div.absolute.left-0.bg-white.shadow-lg a.list-group-item",
-       "source": "v2/dropdowns/Menu.js renderMenu + createRenderItem a.list-group-item",
-       "timeoutMs": 4000
+       "source": "v2/dropdowns/Menu.js renderMenu + createRenderItem a.list-group-item"
       }
      ],
-     "note": "Location Name is an autocomplete over the shipper's saved locations, not a plain text box. Its menu is absolutely positioned over the Address field below, so leaving it open made the next click time out on a visible, single-match element. IfPresent because a name that matches no saved location is still a valid name."
+     "note": "Type the name, pick nothing. Location Name searches the shipper's SAVED locations, and handleLocationNameSelect (Booking.js:1003) replaces stop.location[0] wholesale with the chosen record — name, address, coords, market and all — undoing the address picked in the step below. It also sets name to '' when the record has none (name: name || '', line 1012), which blanks a required field while the box still looks filled. A free-typed name is valid: it reaches state through handleLocationFieldChange on every keystroke. Location.js:56 filters saved locations by name.includes(term) and SearchBox only runs that filter once the typed text passes 2 characters, so for one beat the menu still lists everything — which is how a pick that should have matched nothing landed on 'Cargomatic HQ'."
     },
     {
      "id": "sh.stop2.address",
@@ -7071,9 +7118,10 @@
      "name": "Next",
      "action": "click",
      "async": true,
+     "timeoutMs": 90000,
      "selector": "div.form-actions button.button-green:not(.button-with-icon)",
      "source": "booking/v2/Booking.js renderStepButtons \u2014 one Next shared by every step",
-     "note": "Matched on the button, not its label. While a step is computing, Booking.js swaps the \"Next\" span for a <Spinner>, so a text selector drops to zero matches exactly when the plan wants to click. The disabled attribute is still there, so Playwright waits it out. The distance POST is NOT this button: getDistance() fires from the stop/address changes as soon as every stop has coords, so it has already happened by the time Next is clicked, and awaiting it here waited for a response that never came again."
+     "note": "Matched on the button, not its label. While a step is computing, Booking.js swaps the \"Next\" span for a <Spinner>, so a text selector drops to zero matches exactly when the plan wants to click. The disabled attribute is still there, so Playwright waits it out. The distance POST is NOT this button: getDistance() fires from the stop/address changes as soon as every stop has coords, so it has already happened by the time Next is clicked, and awaiting it here waited for a response that never came again. Waiting it out is exactly what needs a budget: getDistanceV2 against staging has overrun the 30s default, and nextDisabled only clears in that call's finally, so the button stays dead until it settles either way. 90s is the wait, not a prediction."
     },
     {
      "id": "sh.step.review",
@@ -7133,7 +7181,7 @@
        "confidence": "client"
       },
       "capture": {
-       "jobId": "/id"
+       "jobId": "/offers/0/_id"
       },
       "verify": {
        "method": "GET",
@@ -7166,6 +7214,19 @@
      "capture": {
       "jobId": "href:/shipments/(\\w+)"
      }
+    },
+    {
+     "id": "sh.openShipment",
+     "kind": "action",
+     "parent": "sh.page",
+     "name": "Open the new shipment",
+     "action": "click",
+     "selector": "a[id=\"new-offer-link\"]",
+     "source": "booking/v2/Booking.js:2726 Trans SHIPMENT_SUCCESSFULLY_CREATED → <Link id=\"new-offer-link\" to={getShipmentDetailUrl(offer._id)}>",
+     "capture": {
+      "jobId": "href:/shipments/(\\w+)"
+     },
+     "note": "The success alert renders only once this.state.offer is set, and its href is the app's own answer for where the new shipment lives — getShipmentDetailUrl(offer._id), utils/formatters/shipments.js:11. Clicking it beats rebuilding the URL from a captured id: it is what a person does, it needs no substitution, and it cannot navigate to /shipments/%7BjobId%7D when a capture misses."
     }
    ],
    "provides": [
@@ -7217,6 +7278,11 @@
        ],
        "confidence": "client"
       }
+     },
+     "reachedBy": {
+      "from": "shorthaul.book",
+      "node": "sh.openShipment",
+      "why": "the booking screen renders a link to the shipment it just created; its id is not knowable before that"
      }
     },
     {
@@ -7353,7 +7419,9 @@
        ],
        "confidence": "client"
       }
-     }
+     },
+     "incidental": true,
+     "note": "Nothing else on this screen depends on the review date, so it is never a prerequisite — only a target in its own right. Marked incidental so an assert elsewhere on the page does not pull it in and mutate the shipment on the way past."
     },
     {
      "id": "shd.route",
@@ -7380,7 +7448,8 @@
      "name": "Actions",
      "action": "click",
      "selector": ":is([data-testid=\"div-f81b29f7\"], div.py-5.mb-4.bg-white.rounded-t-lg.shadow) button[aria-haspopup=\"menu\"]:has-text(\"Actions\")",
-     "source": "ShipmentsPage.ACTIONS_BUTTON"
+     "source": "ShipmentsPage.ACTIONS_BUTTON",
+     "opens": "sh2.actions"
     },
     {
      "id": "shd.cancel",
@@ -7574,6 +7643,69 @@
      "name": "Actions menu",
      "selector": "div[role=\"menu\"][data-radix-menu-content]",
      "source": "ShipmentsPage.ACTIONS_MENU"
+    },
+    {
+     "id": "sh2.actions.acc",
+     "kind": "action",
+     "parent": "sh2.actions",
+     "name": "Accessorials",
+     "action": "click",
+     "selector": "div[role=\"menu\"][data-radix-menu-content] [role=\"menuitem\"]:text-is(\"Accessorials\")",
+     "source": "shipments/StatusBar.js:880 DropdownMenuItem onSelect={this.handleSelection('accessorials')}",
+     "opens": "sh2.acc.modal",
+     "note": "Matched on exact text because the same menu also renders 'Bulk Accessorials' (StatusBar.js:887) when the shipment qualifies, and :has-text would match both. The item is disabled unless canManageAccessorials() (StatusBar.js:802)."
+    },
+    {
+     "id": "sh2.acc.modal",
+     "kind": "modal",
+     "name": "Add accessorial — shorthaul",
+     "selector": "div.modal-content:has(p.lead:has-text(\"Available\"))",
+     "source": "shipments/accounting/AddAccessorialModal.js:275 render",
+     "note": "Shipment.js:1372 onModifyAccessorials branches on isIntermodalShipmentType(shipment): intermodal opens AddOrAdjustDrayageAccessorialModal, everything else — shorthaul included — opens AddAccessorialModal. Two different modals behind one menu item. This is the NON-intermodal one: a react-bootstrap Modal with a search box and two columns, Available and Current. It has no Save — clicking an available accessorial posts it immediately, and the footer holds only Close."
+    },
+    {
+     "id": "sh2.acc.search",
+     "kind": "field",
+     "parent": "sh2.acc.modal",
+     "name": "Accessorial search",
+     "control": "text",
+     "selector": "div.modal-content input[type=\"text\"]",
+     "source": "AddAccessorialModal.js:250 CargomaticInput label={t('ACCESSORIAL_SEARCH')}",
+     "note": "Filters the Available column client-side. Optional — the list renders unfiltered, so a plan can pick straight from it."
+    },
+    {
+     "id": "sh2.acc.pick",
+     "kind": "action",
+     "parent": "sh2.acc.modal",
+     "name": "Add an available accessorial",
+     "action": "click",
+     "async": true,
+     "selector": "div.modal-content button.button.button-green:not([disabled])",
+     "source": "AddAccessorialModal.js:129 <button className=\"button button-green\" onClick={this.addAccessorial(key)}>",
+     "api": {
+      "await": {
+       "method": "POST",
+       "path": "/admin/api/v2/jobs/{jobId}/accessorials",
+       "status": [
+        200,
+        201
+       ],
+       "timeoutMs": 30000,
+       "confidence": "client"
+      },
+      "settleMs": 5000
+     },
+     "note": "Both columns render button.button.button-green. The ones already on the shipment are rendered disabled (AddAccessorialModal.js:59), so :not([disabled]) is what separates 'available' from 'current' without depending on the grid classes."
+    },
+    {
+     "id": "sh2.acc.added",
+     "kind": "assert",
+     "parent": "sh2.acc.modal",
+     "name": "Accessorial moved to Current",
+     "expect": "visible",
+     "selector": "div.modal-content button.button.button-green[disabled]",
+     "source": "AddAccessorialModal.js:59 current accessorials render as disabled buttons",
+     "note": "The read-back for shorthaul. The inline Accessorial Requests table does not exist on this shipment, so the modal's own Current column is where the add proves itself."
     },
     {
      "id": "sh2.actions.item",
@@ -8252,7 +8384,9 @@
      "kind": "section",
      "name": "Accessorial requests",
      "selector": "[data-testid=\"div-4779fb7a\"]",
-     "source": "ShipmentsPage.ACCESSORIAL_SECTION"
+     "source": "ShipmentsPage.ACCESSORIAL_SECTION",
+     "variant": "intermodal only. Shipment.js:1608 wraps this entire card in isIntermodalShipmentType(shipment) && …, so on a shorthaul shipment [data-testid=\"div-4779fb7a\"] does not exist and every node under it matches zero elements. The shorthaul path is Actions → Accessorials → sh2.acc.modal.",
+     "variantSource": "helpers/shipment-types.js:3 isIntermodalShipmentType — INTERMODAL_TYPES.includes(shipment.shipment_type)"
     },
     {
      "id": "sh2.acc.card",
@@ -11417,7 +11551,7 @@
        "confidence": "client"
       },
       "capture": {
-       "jobId": "/id"
+       "jobId": "/offers/0/_id"
       },
       "verify": {
        "method": "GET",
@@ -13155,7 +13289,7 @@
        "confidence": "client"
       },
       "capture": {
-       "jobId": "/id"
+       "jobId": "/offers/0/_id"
       },
       "verify": {
        "method": "GET",
@@ -16839,7 +16973,8 @@
      "selector": "fieldset:has(label:has-text('Distribution Radius')) input",
      "source": "MarketDetailsModal.DIST_RADIUS_INPUT",
      "parent": "mk.modal",
-     "control": "number"
+     "control": "number",
+     "required": true
     },
     {
      "id": "mk.modal.maxDist",
@@ -16848,7 +16983,8 @@
      "selector": "fieldset:has(label:has-text('Max Shipment Distance')) input",
      "source": "MarketDetailsModal.MAX_SHIP_DIST_INPUT",
      "parent": "mk.modal",
-     "control": "number"
+     "control": "number",
+     "required": true
     },
     {
      "id": "mk.modal.region",
@@ -16857,7 +16993,20 @@
      "selector": "div:has(> div:has(label:has-text('Regions'))) select",
      "source": "MarketDetailsModal.REGION_SELECT",
      "parent": "mk.modal",
-     "control": "select"
+     "control": "select",
+     "required": true
+    },
+    {
+     "id": "mk.modal.geofence",
+     "kind": "field",
+     "name": "Geofence",
+     "selector": "div[role='region'][aria-label='Map']",
+     "source": "markets/CreateMarket.js GeofenceMap onPolygonComplete={this.handleGeofence}",
+     "parent": "mk.modal",
+     "control": "canvas",
+     "required": true,
+     "manual": "a polygon drawn by hand on a Google Map \u2014 saveEnabled() requires a non-empty geofence and no DOM control sets it",
+     "note": "The map is not decoration. saveEnabled() tests !_.isEmpty(this.state.geofence), which is only ever populated by the GeofenceMap's onPolygonComplete callback \u2014 there is no input to fill and no option to pick. Until a runner can drive the drawing manager, Save stays disabled and a click on it times out on actionability rather than failing on a selector."
     },
     {
      "id": "mk.modal.series",
@@ -17495,6 +17644,17 @@
      "action": "click",
      "template": true,
      "note": "Template \u2014 {label} is the sidebar entry, e.g. Add Shipper."
+    },
+    {
+     "id": "us.admin.tab",
+     "kind": "action",
+     "name": "Admin tab",
+     "action": "click",
+     "selector": "[data-testid=\"verticalNav\"] a[title=\"Admin\"], [data-testid=\"verticalNav\"] a:text-is(\"Admin\")",
+     "source": "settings-module.js:111 VerticalNav.NavItem, slug 'admin'",
+     "opens": "us.admin",
+     "settleMs": 2000,
+     "note": "/users is a tabbed settings module (settings-module.js:19 navItems, sorted by text). getActiveComponent() renders only the active tab, so every node under us.admin is absent from the DOM unless Admin is selected. The constructor defaults activePage to 'admin', which is why this usually works without clicking — and why, when it does not, the failure is zero matches rather than a hidden element."
     },
     {
      "id": "us.content",
@@ -18302,11 +18462,13 @@
      "id": "us.admin.register",
      "kind": "action",
      "name": "Register New User",
-     "selector": "button:has-text(\"Register New User\")",
+     "selector": "button:has-text(\"Register New User\"), [role=\"button\"]:has-text(\"Register New User\")",
      "source": "AdminUsersPage.REGISTER_NEW_USER_BTN",
      "parent": "us.admin",
      "action": "click",
-     "opens": "us.admin.modal"
+     "opens": "us.admin.modal",
+     "settleMs": 2000,
+     "note": "AdminUsersList.js:199 renders this unconditionally; canRegisterNewUser() (= SessionStore.isAdmin()) only sets `disabled`, so a non-admin session gives a disabled button, NOT a missing one — which Playwright reports as an actionability timeout, not zero matches. Zero matches means the Admin tab was not the rendered one."
     },
     {
      "id": "us.admin.modal",
@@ -20073,7 +20235,11 @@
      "selector": "[data-testid='add-comment-textarea']",
      "source": "OrderV2DetailsPage.SEL_NOTES_COMMENT_TEXTAREA",
      "parent": "o2.notes",
-     "control": "textarea"
+     "control": "textarea",
+     "required": true,
+     "requiredWhen": "always — CommentList.js:78 disables the Comment button on an empty textarea (updatedComment.trim().length === 0).",
+     "requiredSource": "components/modules/comments/CommentList.js:78",
+     "note": "Marked required so the planner fills it before clicking Post comment; an unrequired field is skipped entirely. Note the button is NOT disabled on first render: submitDisabled starts as useState(false) (line 25) and is only recomputed in handleCommentChange, so an untouched empty box still has a clickable button — the plan would post an empty comment rather than fail visibly."
     },
     {
      "id": "o2.notes.submit",

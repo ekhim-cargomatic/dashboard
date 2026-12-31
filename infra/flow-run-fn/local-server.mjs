@@ -142,6 +142,9 @@ function startRunner(build) {
     '--repo', REPO,
     '--env', ENV,
     '--headless', HEADLESS ? 'true' : 'false',
+    // The dialog streams this process's stdout, so the local run is exactly
+    // where the extra detail is worth paying for: it is being read live.
+    '--verbose',
   ];
   console.log(`run    ${PY} ${args.join(' ')}`);
   const child = spawn(PY, args, { cwd: process.cwd() });
